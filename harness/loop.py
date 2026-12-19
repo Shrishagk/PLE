@@ -13,6 +13,7 @@ from harness.intake.router import route
 from harness.llm import LLMClient
 from harness.prompts import WORKER_SYSTEM
 from harness.runtime import run_role
+from harness.tools.mcp import connect_mcp
 from harness.tools.registry import all_tools, read_only_specs
 from harness.types import AgentState, Plan, VerifyReport
 from harness.verify import geometry, numeric
@@ -35,10 +36,13 @@ def _worker_prompt(session: Any, state: AgentState, item_text: str) -> str:
             lines.append(f"- {cat}: {sample}")
         if lines:
             params_block = "## Extracted engineering parameters\n" + "\n".join(lines) + "\n\n"
+    mcp_reg = getattr(session, "mcp_registry", None)
+    mcp_block = (mcp_reg.prompt_section().lstrip() + "\n\n") if mcp_reg and mcp_reg.prompt_section() else ""
     return (
         f"## Task\n{session.instruction}\n\n"
         f"## Output contract\n{state.contract.as_text()}\n\n"
         f"{params_block}"
+        f"{mcp_block}"
         f"## Playbook\n{state.playbook.as_text()}\n\n"
         f"## Plan\n{state.plan.as_text()}\n\n"
         f"## Notes\n{state.notes.render(6000)}\n\n"
@@ -105,6 +109,20 @@ async def solve(session: Any) -> str:
     notes = NotesFile()
     tools = all_tools()
     read_tools = read_only_specs(tools)
+
+    mcp = await connect_mcp(session)
+    mcp_tools = mcp.tool_specs(base_tool_count=len(tools))
+    if mcp_tools:
+        session.mcp_registry = mcp
+        tools = tools + mcp_tools
+        read_tools = read_tools + [t for t in mcp_tools if t.read_only]
+        notes.append(
+            "findings",
+            f"MCP servers connected ({mcp.mode} mode, {len(mcp.tools)} tools):\n{mcp.catalog_summary()}",
+        )
+        await session.log(
+            f"mcp mode={mcp.mode} servers={len(mcp.servers)} tools={len(mcp.tools)}"
+        )
 
     await session.log(f"model={llm.model} effort={llm.effort}")
 

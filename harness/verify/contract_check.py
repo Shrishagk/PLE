@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from harness.intake.parsers import parse_file
+from harness.tools.remote import is_local_session, open_for_read, resolve_remote_path
 from harness.types import Check, Deliverable, OutputContract, VerifyReport
+
+_PARSEABLE_EXTS = (".pdf", ".xlsx", ".xlsm", ".xls", ".docx", ".dxf", ".ifc", ".csv", ".tsv", ".json")
 
 
 def _resolve_path(path_str: str, workdir: str) -> Path:
@@ -114,7 +117,7 @@ def verify_contract_deliverables(contract: OutputContract, workdir: str) -> Veri
 
 
 async def verify_contract_remote(session: Any, contract: OutputContract) -> VerifyReport:
-    """Validate required deliverables inside a remote task container via session.exec."""
+    """Validate required deliverables inside a remote task container via taskbridge."""
     required = [d for d in contract.deliverables if d.required]
     if not required:
         return VerifyReport(
@@ -122,7 +125,9 @@ async def verify_contract_remote(session: Any, contract: OutputContract) -> Veri
             score=1.0,
             checks=[Check("contract_deliverables", True, "no explicit file paths listed in contract", "info")],
         )
-    paths_json = json.dumps([d.path for d in required])
+    workdir = getattr(session, "workdir", "") or ""
+    resolved_pairs = [(d, resolve_remote_path(d.path, workdir)) for d in required]
+    paths_json = json.dumps([rp for _, rp in resolved_pairs])
     script = f"""
 import json, pathlib
 paths = json.loads({json.dumps(paths_json)})
@@ -142,27 +147,75 @@ print(json.dumps(out))
         raw = (res.get("output") or "").strip().splitlines()
         statuses = json.loads(raw[-1]) if raw else []
     except Exception as exc:
+        if type(exc).__name__ == "Cancelled":
+            raise
         return VerifyReport(
             ok=False,
             score=0.0,
             defects=[f"Could not inspect deliverables: {exc}"],
             checks=[Check("contract_deliverables", False, str(exc), "error")],
         )
+    by_path = {st.get("path"): st for st in statuses if isinstance(st, dict)}
     checks: list[Check] = []
     defects: list[str] = []
     recs: list[str] = []
-    for st in statuses:
-        if st.get("ok"):
-            checks.append(Check(f"deliverable:{st['path']}", True, f"{st.get('size', 0)} bytes", "info"))
-        else:
-            msg = f"Deliverable {st['path']} {st.get('reason', 'invalid')}"
-            checks.append(Check(f"deliverable:{st['path']}", False, msg, "critical"))
+    for d, rpath in resolved_pairs:
+        st = by_path.get(rpath) or {"ok": False, "reason": "missing"}
+        if not st.get("ok"):
+            msg = f"Deliverable {d.path} {st.get('reason', 'invalid')}"
+            checks.append(Check(f"deliverable:{d.path}", False, msg, "critical"))
             defects.append(msg)
-            recs.append(f"Write a valid non-empty file to {st['path']}.")
+            recs.append(f"Write a valid non-empty file to {d.path}.")
+            continue
+
+        size = int(st.get("size", 0))
+        ext = os.path.splitext(rpath)[1].lower()
+        if ext in _PARSEABLE_EXTS:
+            try:
+                async with open_for_read(session, rpath) as (local_path, _):
+                    parsed = parse_file(local_path)
+                    if not parsed.get("ok"):
+                        err = parsed.get("error") or "failed to parse"
+                        msg = f"Invalid {ext} deliverable {d.path}: {err}"
+                        checks.append(
+                            Check(
+                                f"deliverable:{d.path}",
+                                False,
+                                f"Deliverable {d.path} failed format check: {err}",
+                                "error",
+                                f"Regenerate {d.path} as a valid {ext} file.",
+                            )
+                        )
+                        defects.append(msg)
+                        recs.append(f"Regenerate {d.path} as a valid {ext} file.")
+                        continue
+                    if ext == ".json":
+                        try:
+                            json.loads(local_path.read_text(encoding="utf-8"))
+                        except json.JSONDecodeError as exc:
+                            msg = f"Deliverable {d.path} contains invalid JSON: {exc}"
+                            checks.append(Check(f"deliverable:{d.path}", False, msg, "error", f"Fix JSON syntax in {d.path}."))
+                            defects.append(msg)
+                            recs.append(f"Fix JSON syntax in {d.path}.")
+                            continue
+            except Exception as exc:
+                if type(exc).__name__ == "Cancelled":
+                    raise
+                # Large remote files exceeding transfer cap should warn, not fail existence check.
+                if "safety limit" in str(exc).lower() or "exec cap" in str(exc).lower():
+                    checks.append(Check(f"deliverable:{d.path}", True, f"exists ({size} bytes); format check skipped ({exc})", "warning"))
+                    continue
+                msg = f"Could not read deliverable {d.path} for format check: {exc}"
+                checks.append(Check(f"deliverable:{d.path}", False, msg, "error"))
+                defects.append(msg)
+                recs.append(f"Ensure {d.path} is readable and valid.")
+                continue
+            checks.append(Check(f"deliverable:{d.path}", True, f"exists ({size} bytes) and passed format check", "info"))
+        else:
+            checks.append(Check(f"deliverable:{d.path}", True, f"{size} bytes", "info"))
     score = round(sum(1 for c in checks if c.passed) / max(len(checks), 1), 3)
     return VerifyReport(ok=(len(defects) == 0), score=score, defects=defects, checks=checks, recommendations=recs)
 
 
 def is_local_workdir(session: Any) -> bool:
-    workdir = getattr(session, "workdir", "") or ""
-    return bool(workdir and os.path.isdir(workdir) and not hasattr(session, "ws"))
+    return is_local_session(session)

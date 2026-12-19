@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.intake.parsers import parse_dxf, parse_ifc
+from harness.tools.remote import is_local_session, open_for_read
 from harness.types import Check, VerifyReport
 
 _STEP_RE = re.compile(r"^\s*#(\d+)\s*=\s*([A-Z0-9_]+)\s*\((.*)\)\s*;\s*$")
@@ -113,12 +114,24 @@ def extract_ifc_boxes(path: str | Path) -> list[dict[str, Any]]:
                         sy = float(pp[-1])
                     except (ValueError, IndexError):
                         continue
+                    px, py = 0.0, 0.0
+                    pos_refs = [int(r) for r in _REF_RE.findall(prof[1])]
+                    if pos_refs:
+                        pos_ent = entities.get(pos_refs[0])
+                        if pos_ent and pos_ent[0] == "IFCAXIS2PLACEMENT2D":
+                            p2_refs = [int(r) for r in _REF_RE.findall(pos_ent[1])]
+                            if p2_refs:
+                                pt2 = _point(p2_refs[0])
+                                if pt2 is not None:
+                                    px, py = pt2[0], pt2[1]
+                    min_x = ox + px - sx / 2.0
+                    min_y = oy + py - sy / 2.0
                     boxes.append({
                         "id": eid,
                         "type": etype,
                         "name": name,
-                        "min": [ox, oy, oz],
-                        "max": [ox + sx, oy + sy, oz + depth_z],
+                        "min": [min_x, min_y, oz],
+                        "max": [min_x + sx, min_y + sy, oz + depth_z],
                     })
     return boxes
 
@@ -276,40 +289,84 @@ def validate_dxf_file(path: str | Path) -> VerifyReport:
 
 
 async def run(session: Any, state: Any, llm=None, notes=None) -> VerifyReport:
-    """Loop hook: validate any IFC or DXF deliverables listed in the output contract."""
+    """Loop hook: validate any IFC or DXF deliverables listed in the output contract.
+
+    Works in both local test directories and remote taskbridge sessions by
+    fetching deliverable bytes from the task container before validation.
+    """
     contract = getattr(state, "contract", None)
-    workdir = getattr(session, "workdir", "") or ""
-    if not contract or not workdir or hasattr(session, "ws") or not Path(workdir).is_dir():
+    if not contract or not getattr(contract, "deliverables", None):
         return VerifyReport(
             ok=True,
             score=1.0,
-            checks=[Check("geometry", True, "no local IFC/DXF deliverables to validate", "info")],
+            checks=[Check("geometry", True, "no IFC/DXF deliverables in contract", "info")],
         )
 
+    geom_deliverables = [
+        d for d in contract.deliverables
+        if Path(d.path).suffix.lower() in (".ifc", ".dxf")
+    ]
+    if not geom_deliverables:
+        return VerifyReport(
+            ok=True,
+            score=1.0,
+            checks=[Check("geometry", True, "no IFC/DXF deliverables in contract", "info")],
+        )
+
+    local_mode = is_local_session(session)
+    workdir = getattr(session, "workdir", "") or ""
     checks: list[Check] = []
     defects: list[str] = []
     recs: list[str] = []
-    for d in contract.deliverables:
-        p = Path(d.path) if Path(d.path).is_absolute() else Path(workdir) / d.path
-        if not p.is_file():
+
+    def _rewrite_report(rep: VerifyReport, tmp_name: str, display_path: str) -> None:
+        for chk in rep.checks:
+            if tmp_name in chk.name:
+                chk.name = chk.name.replace(tmp_name, Path(display_path).name)
+            if tmp_name in chk.message:
+                chk.message = chk.message.replace(tmp_name, display_path)
+            checks.append(chk)
+        for defect in rep.defects:
+            defects.append(defect.replace(tmp_name, display_path))
+        recs.extend(rep.recommendations)
+
+    for d in geom_deliverables:
+        ext = Path(d.path).suffix.lower()
+        if local_mode:
+            p = Path(d.path) if Path(d.path).is_absolute() or not workdir else Path(workdir) / d.path
+            if not p.is_file():
+                if d.required:
+                    msg = f"Geometry deliverable missing: {d.path}"
+                    checks.append(Check(f"geometry:{d.path}", False, msg, "critical"))
+                    defects.append(msg)
+                    recs.append(f"Create and write valid {ext} deliverable at {d.path}.")
+                continue
+            rep = validate_ifc_file(p) if ext == ".ifc" else validate_dxf_file(p)
+            checks.extend(rep.checks)
+            defects.extend(rep.defects)
+            recs.extend(rep.recommendations)
             continue
-        ext = p.suffix.lower()
-        if ext == ".ifc":
-            rep = validate_ifc_file(p)
-            checks.extend(rep.checks)
-            defects.extend(rep.defects)
-            recs.extend(rep.recommendations)
-        elif ext == ".dxf":
-            rep = validate_dxf_file(p)
-            checks.extend(rep.checks)
-            defects.extend(rep.defects)
-            recs.extend(rep.recommendations)
+
+        try:
+            async with open_for_read(session, d.path) as (tmp_path, display_path):
+                rep = validate_ifc_file(tmp_path) if ext == ".ifc" else validate_dxf_file(tmp_path)
+                _rewrite_report(rep, tmp_path.name, display_path)
+        except Exception as exc:
+            if type(exc).__name__ == "Cancelled":
+                raise
+            if d.required:
+                msg = f"Geometry check failed to read {d.path}: {exc}"
+                checks.append(Check(f"geometry:{d.path}", False, msg, "critical"))
+                defects.append(msg)
+                recs.append(f"Create and write valid {ext} deliverable at {d.path}.")
+            else:
+                checks.append(Check(f"geometry:{d.path}", True, f"optional file unavailable: {exc}", "info"))
 
     if not checks:
         return VerifyReport(
             ok=True,
             score=1.0,
-            checks=[Check("geometry", True, "no IFC/DXF deliverables present", "info")],
+            checks=[Check("geometry", True, "no geometry deliverables required", "info")],
         )
     ok = len(defects) == 0
     score = round(sum(1 for c in checks if c.passed) / max(len(checks), 1), 3)

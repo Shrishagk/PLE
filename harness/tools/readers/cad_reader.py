@@ -22,6 +22,9 @@ def read_dxf(path: str | Path) -> ToolResult:
     parsed = parse_dxf(p)
     if not parsed.get("ok"):
         return ToolResult(ok=False, tool="read_dxf", error=parsed.get("error", "DXF parse failed"))
+    warnings: list[str] = []
+    if parsed["metadata"].get("backend") != "ezdxf":
+        warnings.append("ezdxf unavailable; used weaker pure-Python DXF ASCII fallback")
     return ToolResult(
         ok=True,
         tool="read_dxf",
@@ -30,6 +33,7 @@ def read_dxf(path: str | Path) -> ToolResult:
             "metadata": parsed["metadata"],
             "annotations": parsed["text"].splitlines()[:200],
         },
+        warnings=warnings,
     )
 
 
@@ -81,6 +85,9 @@ def read_ifc(path: str | Path) -> ToolResult:
                     break
 
     counts = parsed["metadata"].get("entity_counts") or dict(Counter(e["type"] for e in elements))
+    warnings: list[str] = []
+    if parsed["metadata"].get("backend") != "ifcopenshell":
+        warnings.append("ifcopenshell unavailable; used weaker pure-Python STEP fallback")
     return ToolResult(
         ok=True,
         tool="read_ifc",
@@ -91,4 +98,5 @@ def read_ifc(path: str | Path) -> ToolResult:
             "entity_counts": counts,
             "elements": elements,
         },
+        warnings=warnings,
     )

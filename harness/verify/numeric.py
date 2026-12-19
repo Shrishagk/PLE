@@ -24,6 +24,7 @@ from harness.tools.calc.engineering import (
     voltage_drop,
 )
 from harness.tools.calc.units import are_compatible, convert_value
+from harness.tools.remote import open_for_read
 from harness.types import Check, VerifyReport
 from harness.verify.contract_check import (
     is_local_workdir,
@@ -216,16 +217,27 @@ async def run(session: Any, state: Any, llm=None, notes=None) -> VerifyReport:
     all_defects.extend(c_rep.defects)
     all_recs.extend(c_rep.recommendations)
 
-    # Audit any local Markdown/text report deliverables for unit system & citations
-    if is_local_workdir(session) and contract.deliverables:
+    # Audit Markdown/text report deliverables for unit system & citations (local and remote)
+    if contract.deliverables:
         for d in contract.deliverables:
-            p = Path(d.path) if Path(d.path).is_absolute() else Path(workdir) / d.path
-            if p.is_file() and p.suffix.lower() in (".md", ".txt"):
-                txt = p.read_text(encoding="utf-8", errors="replace")[:30_000]
-                p_rep = audit_report_text(txt, expected_unit_system=contract.units)
-                all_checks.extend(p_rep.checks)
-                all_defects.extend(p_rep.defects)
-                all_recs.extend(p_rep.recommendations)
+            if Path(d.path).suffix.lower() not in (".md", ".txt"):
+                continue
+            try:
+                async with open_for_read(session, d.path) as (local_path, display_path):
+                    if not local_path.is_file():
+                        continue
+                    txt = local_path.read_text(encoding="utf-8", errors="replace")[:30_000]
+                    p_rep = audit_report_text(txt, expected_unit_system=contract.units)
+                    for chk in p_rep.checks:
+                        chk.name = f"{chk.name}:{Path(display_path).name}"
+                        all_checks.append(chk)
+                    all_defects.extend(f"{display_path}: {df}" for df in p_rep.defects)
+                    all_recs.extend(p_rep.recommendations)
+            except Exception as exc:
+                if type(exc).__name__ == "Cancelled":
+                    raise
+                # Missing files are already reported by contract check above.
+                continue
 
     ok = len(all_defects) == 0
     score = round(sum(1 for c in all_checks if c.passed) / max(len(all_checks), 1), 3)

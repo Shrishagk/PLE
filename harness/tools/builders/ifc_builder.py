@@ -257,4 +257,5 @@ def build_ifc4(
             "backend": "step-emitter",
         },
         files=[str(out)],
+        warnings=["ifcopenshell unavailable; used pure-Python STEP IFC4 fallback emitter"],
     )

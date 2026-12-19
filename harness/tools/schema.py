@@ -30,6 +30,16 @@ class ToolSpec:
     params: dict[str, str]
     handler: Handler
     read_only: bool = False
+    raw_parameters: dict[str, Any] | None = None
 
     def schema(self) -> dict[str, Any]:
+        if self.raw_parameters is not None:
+            return {
+                "type": "function",
+                "function": {
+                    "name": self.name,
+                    "description": self.description,
+                    "parameters": self.raw_parameters,
+                },
+            }
         return openai_tool(self.name, self.description, **self.params)

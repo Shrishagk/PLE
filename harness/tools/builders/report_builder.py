@@ -234,6 +234,7 @@ def build_pdf_report(
             tool="build_pdf_report",
             data={"path": str(out), "size_bytes": out.stat().st_size, "pages": pages, "backend": "pymupdf"},
             files=[str(out)],
+            warnings=["reportlab unavailable; fell back to PyMuPDF plain-text PDF renderer"],
         )
     except ImportError:
         return ToolResult(ok=False, tool="build_pdf_report", error="Neither reportlab nor PyMuPDF (fitz) is installed")

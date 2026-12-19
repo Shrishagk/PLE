@@ -12,36 +12,73 @@ from harness.tools.builders.report_builder import (
     build_pdf_report,
 )
 from harness.tools.builders.xlsx_builder import build_xlsx
+from harness.tools.remote import commit_written_file, open_for_write, rewrite_result_path
 from harness.tools.schema import ToolSpec
+from harness.types import ToolResult
 
 
 async def _tool_build_xlsx(session: Any, args: dict[str, Any]) -> str:
     sheets = json.loads(args["sheets_json"]) if isinstance(args["sheets_json"], str) else list(args["sheets_json"])
-    res = build_xlsx(str(args["output_path"]), sheets, title=str(args.get("title") or ""))
+    req_path = str(args["output_path"])
+    try:
+        async with open_for_write(session, req_path) as (local_path, display_path, is_remote):
+            res = build_xlsx(local_path, sheets, title=str(args.get("title") or ""))
+            if res.ok and is_remote:
+                written = await commit_written_file(session, local_path, display_path)
+                rewrite_result_path(res, display_path, size_bytes=written)
+            elif res.ok:
+                rewrite_result_path(res, display_path)
+    except Exception as exc:
+        if type(exc).__name__ == "Cancelled":
+            raise
+        res = ToolResult(ok=False, tool="build_xlsx", error=f"{type(exc).__name__}: {exc}")
     return json.dumps(res.to_dict())
 
 
 async def _tool_build_report(session: Any, args: dict[str, Any]) -> str:
-    out_path = str(args["output_path"])
+    req_path = str(args["output_path"])
     title = str(args["title"])
     sections = json.loads(args["sections_json"]) if isinstance(args["sections_json"], str) else list(args["sections_json"])
-    fmt = out_path.lower().rsplit(".", 1)[-1] if "." in out_path else "md"
-    if fmt == "docx":
-        res = build_docx_report(out_path, title, sections)
-    elif fmt == "pdf":
-        res = build_pdf_report(out_path, title, sections)
-    else:
-        res = build_markdown_report(out_path, title, sections)
+    fmt = req_path.lower().rsplit(".", 1)[-1] if "." in req_path else "md"
+    try:
+        async with open_for_write(session, req_path) as (local_path, display_path, is_remote):
+            if fmt == "docx":
+                res = build_docx_report(local_path, title, sections)
+            elif fmt == "pdf":
+                res = build_pdf_report(local_path, title, sections)
+            else:
+                res = build_markdown_report(local_path, title, sections)
+            if res.ok and is_remote:
+                written = await commit_written_file(session, local_path, display_path)
+                rewrite_result_path(res, display_path, size_bytes=written)
+            elif res.ok:
+                rewrite_result_path(res, display_path)
+    except Exception as exc:
+        if type(exc).__name__ == "Cancelled":
+            raise
+        res = ToolResult(ok=False, tool="build_report", error=f"{type(exc).__name__}: {exc}")
     return json.dumps(res.to_dict())
 
 
 async def _tool_build_ifc4(session: Any, args: dict[str, Any]) -> str:
     elements = json.loads(args["elements_json"]) if isinstance(args["elements_json"], str) else list(args["elements_json"])
-    res = build_ifc4(
-        str(args["output_path"]),
-        elements,
-        project_name=str(args.get("project_name") or "PLE Project"),
-    )
+    req_path = str(args["output_path"])
+    try:
+        async with open_for_write(session, req_path) as (local_path, display_path, is_remote):
+            res = build_ifc4(
+                local_path,
+                elements,
+                project_name=str(args.get("project_name") or "PLE Project"),
+            )
+            if res.ok and is_remote:
+                written = await commit_written_file(session, local_path, display_path)
+                rewrite_result_path(res, display_path, size_bytes=written)
+            elif res.ok:
+                rewrite_result_path(res, display_path)
+    except Exception as exc:
+        if type(exc).__name__ == "Cancelled":
+            raise
+        res = ToolResult(ok=False, tool="build_ifc4", error=f"{type(exc).__name__}: {exc}")
     return json.dumps(res.to_dict())
 
 

@@ -75,6 +75,6 @@ async def run_named(session: Any, specs: list[ToolSpec], fn: dict[str, Any]) -> 
         if spec.name == name:
             try:
                 return await spec.handler(session, parsed)
-            except (taskbridge.TaskError, KeyError, ValueError) as exc:
+            except (taskbridge.TaskError, taskbridge.MCPError, KeyError, ValueError) as exc:
                 return f"error: {type(exc).__name__}: {exc}"
     return f"error: there is no tool named {name}"

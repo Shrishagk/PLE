@@ -60,7 +60,35 @@ def read_pdf_text(
             data={"path": str(p), "total_pages": total, "pages": pages, "backend": "pymupdf"},
         )
     except ImportError:
-        return ToolResult(ok=False, tool="read_pdf_text", error="PyMuPDF (fitz) is not installed")
+        pass
+    except Exception as exc:
+        return ToolResult(ok=False, tool="read_pdf_text", error=f"{type(exc).__name__}: {exc}")
+
+    # Fallback: pdfplumber
+    try:
+        import pdfplumber
+
+        pages = []
+        with pdfplumber.open(str(p)) as pdf:
+            total = len(pdf.pages)
+            s = max(1, start_page) - 1
+            e = min(total, end_page if end_page is not None else min(total, s + 10))
+            for idx in range(s, e):
+                page = pdf.pages[idx]
+                pages.append({
+                    "page": idx + 1,
+                    "width": float(page.width),
+                    "height": float(page.height),
+                    "text": page.extract_text() or "",
+                })
+        return ToolResult(
+            ok=True,
+            tool="read_pdf_text",
+            data={"path": str(p), "total_pages": total, "pages": pages, "backend": "pdfplumber"},
+            warnings=["PyMuPDF (fitz) unavailable; fell back to pdfplumber"],
+        )
+    except ImportError:
+        return ToolResult(ok=False, tool="read_pdf_text", error="Neither PyMuPDF (fitz) nor pdfplumber is installed")
     except Exception as exc:
         return ToolResult(ok=False, tool="read_pdf_text", error=f"{type(exc).__name__}: {exc}")
 
