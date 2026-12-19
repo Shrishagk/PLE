@@ -2,6 +2,6 @@
 
 from harness.verify.critic import grade, parse_verdict
 from harness.verify.gate import decide
-from harness.verify import geometry, numeric
+from harness.verify import deliverables, geometry, numeric
 
-__all__ = ["decide", "geometry", "grade", "numeric", "parse_verdict"]
+__all__ = ["decide", "deliverables", "geometry", "grade", "numeric", "parse_verdict"]
