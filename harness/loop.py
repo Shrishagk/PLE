@@ -21,9 +21,24 @@ from harness.verify.gate import decide
 
 
 def _worker_prompt(session: Any, state: AgentState, item_text: str) -> str:
+    params_block = ""
+    if state.index.parameters:
+        lines = []
+        for cat, items in state.index.parameters.items():
+            if not items:
+                continue
+            sample = ", ".join(
+                (f"{x.get('label')}=" if x.get("label") else "")
+                + f"{x.get('value')}{(' ' + x['unit']) if x.get('unit') else ''}"
+                for x in items[:8]
+            )
+            lines.append(f"- {cat}: {sample}")
+        if lines:
+            params_block = "## Extracted engineering parameters\n" + "\n".join(lines) + "\n\n"
     return (
         f"## Task\n{session.instruction}\n\n"
         f"## Output contract\n{state.contract.as_text()}\n\n"
+        f"{params_block}"
         f"## Playbook\n{state.playbook.as_text()}\n\n"
         f"## Plan\n{state.plan.as_text()}\n\n"
         f"## Notes\n{state.notes.render(6000)}\n\n"
@@ -51,21 +66,33 @@ async def _verify(session, state, llm, tools, budget) -> VerifyReport:
     )
     reports.append(critic)
     defects = []
+    recommendations = []
     ok = True
     for report in reports:
         if not report.ok:
             ok = False
             defects.extend(report.defects or ([report.raw] if report.raw else []))
+            recommendations.extend(getattr(report, "recommendations", []) or [])
     merged = VerifyReport(
         ok=ok and critic.ok,
         score=critic.score,
         defects=defects,
         checks=[c for r in reports for c in r.checks],
+        recommendations=list(dict.fromkeys(recommendations)),
         raw=critic.raw,
     )
     state.last_report = merged
     state.notes.set("checks", merged.as_text())
     budget.note_score(merged.score)
+    tracker = getattr(session, "tracker", None)
+    if tracker is not None:
+        tracker.log_event(
+            tool="verify",
+            outcome="ok" if merged.ok else "error",
+            score=merged.score,
+            checks=[c.to_dict() for c in merged.checks],
+            note="; ".join(merged.defects[:3]),
+        )
     await state.notes.persist(session)
     return merged
 
@@ -89,6 +116,23 @@ async def solve(session: Any) -> str:
     )
     playbook = await route(session, index, llm, notes)
     await session.log(f"discipline={playbook.discipline}")
+
+    try:
+        import os
+
+        from monitoring.tracker import RunTracker
+
+        task_id = str((getattr(session, "task", None) or {}).get("id") or os.environ.get("TASK_ID") or "task")
+        config_id = os.environ.get("CONFIG_ID", "default")
+        session.tracker = RunTracker(
+            task_id=task_id,
+            config_id=config_id,
+            model=llm.model,
+            discipline=playbook.discipline,
+        )
+        session.tracker.log_event(tool="intake", outcome="ok", note=f"indexed={len(index.files)} discipline={playbook.discipline}")
+    except Exception:
+        pass
 
     state = AgentState(
         index=index,
@@ -201,4 +245,16 @@ async def solve(session: Any) -> str:
 
     notes.set("summary", state.summary or session.final_message)
     await notes.persist(session)
+    tracker = getattr(session, "tracker", None)
+    if tracker is not None:
+        final_score = state.last_report.score if state.last_report is not None else None
+        final_ok = bool(state.last_report.ok) if state.last_report is not None else True
+        tracker.log_event(
+            tool="finalize",
+            outcome="ok" if final_ok else "error",
+            tokens_in=budget.tokens_in,
+            tokens_out=budget.tokens_out,
+            score=final_score,
+            note=(state.summary or "")[:300],
+        )
     return state.summary or session.final_message or "(completed)"
