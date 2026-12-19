@@ -86,7 +86,10 @@ def build_ifc4(
 
         model = ifcopenshell.api.run("project.create_file", version="IFC4")
         project = ifcopenshell.api.run("root.create_entity", model, ifc_class="IfcProject", name=project_name)
-        ifcopenshell.api.run("unit.assign_unit", model)
+        length_unit = ifcopenshell.api.run("unit.add_si_unit", model, unit_type="LENGTHUNIT")
+        area_unit = ifcopenshell.api.run("unit.add_si_unit", model, unit_type="AREAUNIT")
+        volume_unit = ifcopenshell.api.run("unit.add_si_unit", model, unit_type="VOLUMEUNIT")
+        ifcopenshell.api.run("unit.assign_unit", model, units=[length_unit, area_unit, volume_unit])
         ctx = ifcopenshell.api.run("context.add_context", model, context_type="Model")
         body = ifcopenshell.api.run(
             "context.add_context",

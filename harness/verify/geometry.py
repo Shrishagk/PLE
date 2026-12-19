@@ -12,7 +12,8 @@ from harness.types import Check, VerifyReport
 
 _STEP_RE = re.compile(r"^\s*#(\d+)\s*=\s*([A-Z0-9_]+)\s*\((.*)\)\s*;\s*$")
 _REF_RE = re.compile(r"#(\d+)")
-_COORD_RE = re.compile(r"\(\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)(?:\s*,\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?))?\s*\)")
+_STEP_NUM = r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?"
+_COORD_RE = re.compile(rf"\(\s*({_STEP_NUM})\s*,\s*({_STEP_NUM})(?:\s*,\s*({_STEP_NUM}))?\s*\)")
 _QUOTED_RE = re.compile(r"'([^']*)'")
 
 _CLASH_PRODUCT_TYPES = {
